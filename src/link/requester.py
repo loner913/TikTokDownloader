@@ -1,11 +1,14 @@
 from re import compile
 from typing import TYPE_CHECKING
 
+# get / head 会被代理分支在运行时调用，必须真实导入（5.8 基线误放在 TYPE_CHECKING 下）
+from curl_cffi.requests import get, head
+
 from ..custom import IMPERSONATE, wait
 from ..tools import DownloaderError, Retry, capture_error_request
 
 if TYPE_CHECKING:
-    from curl_cffi.requests import AsyncSession, get, head
+    from curl_cffi.requests import AsyncSession
 
     from ..config import Parameter
 

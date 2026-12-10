@@ -1,0 +1,39 @@
+name: Engine PR checks
+
+on:
+  pull_request:
+    branches: [engine-5.8-stable-base]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Windows offline regression
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v9.0.0
+
+      - name: Install locked dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-install-project --python 3.12
+
+      - name: Run engine regression tests
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: ""
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests
+          src/testers/test_douyin_params.py
+          src/testers/test_tiktok_params.py
