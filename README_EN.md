@@ -23,6 +23,16 @@
 <p>⚠️ To ensure compliance with applicable laws and regulations, this project no longer maintains algorithms for generating encryption parameters. If platform updates cause some features to stop functioning properly, please implement your own encryption parameter generation code. For configuration instructions, please refer to the <a href="https://github.com/JoeanAmier/TikTokDownloader/wiki/Documentation#%E5%8A%A0%E5%AF%86%E5%8F%82%E6%95%B0%E7%94%9F%E6%88%90%E4%BB%A3%E7%A0%81%E9%85%8D%E7%BD%AE">documentation</a>.</p>
 <hr>
 
+## DouK Manager 5.8 Edition
+
+The `engine-5.8-stable-cxfreeze` branch is based on upstream 5.8 Stable commit `207e2184`. It retains account-batch throttling, local parsing of long account links, and batch prefetching of account Info. [Upstream 5.8 Stable](https://github.com/JoeanAmier/TikTokDownloader/releases/tag/5.8)
+
+The validated Windows X64 package is `DouK-Downloader_Windows_X64_20261210.zip`, built with cx_Freeze from commit `243ccfaaa46f3180f13e6cddf136228c3fe9f0bf`. The ZIP's SHA-256 is `552bbe8ed34412cac159ecee5363918da9d2bc8b62983d695ecbec6738ca2a59`. [Build #9](https://github.com/loner913/TikTokDownloader/actions/runs/48489969659)
+
+Extract the full package and select `DouK-Downloader.exe` in DouK Manager. The engine stores its configuration and download records in `Volume` beside the executable. Isolated integration testing covered downloads, log summaries, replacement with the same package, and rollback of the engine files. [Integration and PR checks](https://github.com/loner913/TikTokDownloader/pull/1)
+
+Commit `1e92ebf` on the previous `fix/douyin-websign-encipher` branch corresponds to manual build #8. [Previous build #8](https://github.com/loner913/TikTokDownloader/actions/runs/33945530261)
+
 # 📝 Project Features
 
 <details>
