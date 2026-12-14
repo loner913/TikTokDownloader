@@ -1,0 +1,89 @@
+name: 定制引擎 · 校验与手动发布
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '默认只校验。确认原包已验收且同意公开发布时才选 publish'
+        type: choice
+        options: [verify, publish]
+        default: verify
+        required: true
+      version:
+        description: '版本标签（默认值仅适用于历史构建 #9）'
+        type: string
+        default: v5.8-custom-20261210
+        required: true
+      run_id:
+        description: '构建运行 ID'
+        type: string
+        default: '48489969659'
+        required: true
+      artifact_id:
+        description: '已验收的 Windows X64 产物 ID'
+        type: string
+        default: '16374486493'
+        required: true
+      source_sha:
+        description: '实际构建的引擎提交 SHA'
+        type: string
+        default: '243ccfaaa46f3180f13e6cddf136228c3fe9f0bf'
+        required: true
+      sha256:
+        description: '验收原包的 SHA-256'
+        type: string
+        default: '552bbe8ed34412cac159ecee5363918da9d2bc8b62983d695ecbec6738ca2a59'
+        required: true
+      notes:
+        description: '后续版本必填公开说明（目的、兼容、验收、限制与回退）。#9 留空'
+        type: string
+        required: false
+      confirm:
+        description: '仅正式发布时再次输入版本标签，校验时留空'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: custom-engine-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master' && github.repository == 'loner913/TikTokDownloader'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/custom-engine
+      - name: Exercise release safeguards without credentials
+        run: python3 .github/custom-engine/test_release.py
+      - name: Verify run, checks, ZIP and version availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ toJSON(inputs) }}
+        run: python3 .github/custom-engine/release.py verify
+
+  publish:
+    needs: verify
+    if: >-
+      github.ref == 'refs/heads/master' && inputs.mode == 'publish' &&
+      inputs.confirm == inputs.version && needs.verify.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/custom-engine
+      - name: Recheck and publish the exact ZIP with GITHUB_TOKEN
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ toJSON(inputs) }}
+        run: python3 .github/custom-engine/release.py publish
