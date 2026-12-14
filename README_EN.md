@@ -33,6 +33,22 @@ Extract the full package and select `DouK-Downloader.exe` in DouK Manager. The e
 
 Commit `1e92ebf` on the previous `fix/douyin-websign-encipher` branch corresponds to manual build #8. [Previous build #8](https://github.com/loner913/TikTokDownloader/actions/runs/33945530261)
 
+### Why we kept build #9 from December 10, 2026
+
+Before maintaining this fork, read the [engine rules](AGENTS.md) and the [build, acceptance, release and recovery guide](docs/custom-engine-workflow.md) (both in Chinese).
+
+This build lets DouK Manager v0.1.7 use the portable Windows package from upstream 5.8. The move to cx_Freeze preserves the Manager's batch and rest settings, local parsing of long account links, and batched account information requests. We kept the original ZIP to reproduce download behavior before the quality optimization and to recover a tested engine if a later build causes problems.
+
+**Use [build commit `243ccfa`](https://github.com/loner913/TikTokDownloader/commit/243ccfaaa46f3180f13e6cddf136228c3fe9f0bf) and the ZIP checksum above.** The branch can advance, and GitHub's source archives do not include this Windows build. Keep the current `Volume` when rolling back the engine through Manager. Restoring an older database would discard newer download records. Migration from the legacy `main.exe` layout is a separate operation.
+
+### Known limitations and the next optimization
+
+On December 13, 2026, we ran the same 100 accounts three times with original quality on, off, then on again. In the last two runs, 49 accounts had the same 316 skipped items with no transfers or retries. For those accounts, extraction through filtering took about 1 second in total with original quality off and about 225 seconds with it back on. Timestamps have one-second precision. These figures describe this sample only.
+
+Build #9 can request an original video URL before date filtering and duplicate checks. The proposed change would defer the request until a video needs downloading, preserving quality selection, fallback, retries, and batch pauses. Check repeat-scan time and quality selection for new videos separately. See [upstream issue #791](https://github.com/JoeanAmier/TikTokDownloader/issues/791) and [the maintainer's reply in #795](https://github.com/JoeanAmier/TikTokDownloader/discussions/795).
+
+Three video transfers failed on the first run and succeeded on the second. The cause remains unconfirmed. Re-enabling original quality still skips recorded downloads and does not upgrade existing files.
+
 # 📝 Project Features
 
 <details>
