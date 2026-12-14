@@ -6,7 +6,34 @@
 
 ## 约定与部署状态
 
-采用本流程时，本地定制分支的 [PR 检查](../.github/workflows/pr-checks.yml) 仅匹配目标分支为 `engine-5.8-stable-base` 的 PR。[原有手动构建](../.github/workflows/Manually_build_executable_programs.yml) 仍会构建四个平台。下述两个定制工作流、维护分支和保护措施均为已选方案，尚未在本次记录中部署。实际使用前核对远端配置，不能把缺少检查结果当作检查通过。
+### 2026-12-14 第 1～4 阶段部署记录
+
+下方最初记录中的“尚未部署”已由本节取代。引擎业务代码及上游工作流保持原样。默认分支和定制分支使用同一套定制工作流。维护副本位于 [maintenance/custom-workflows](https://github.com/loner913/TikTokDownloader/tree/maintenance/custom-workflows)，初次部署的自动化文件对应 [f102b2e](https://github.com/loner913/TikTokDownloader/commit/f102b2e31a9109d9ff24f3d5441b7fccb63831e4)。[master 保护规则](https://github.com/loner913/TikTokDownloader/settings/rules/29487458) 禁止删除和强制推送，没有绕过名单。
+
+#### 构建定制版
+
+- 对本仓库以 `engine-5.8-stable-cxfreeze` 为目标的 PR，创建、重新打开或推送新提交会检查 PR 源提交。通过后，产品、依赖或打包文件有变动才上传一个 Windows X64 包。仅改文档可执行检查但跳过打包。外部 fork 的 PR 不进入此工作流。原有 `pr-checks.yml` 仍只针对 `engine-5.8-stable-base`。
+- 手动补建进入[定制引擎 · Windows X64 构建](https://github.com/loner913/TikTokDownloader/actions/workflows/Custom_engine_build.yml)。入口分支选择 `master`，在 `source` 输入定制分支名或完整 SHA。仅接受构建 #9 源提交及其后代。每次重新测试并使用同一个提交打包。手动运行页面顶部会显示入口提交，实际引擎 SHA 见 `Package Windows X64 @ …` 作业及运行摘要。
+- [首次手动验证](https://github.com/loner913/TikTokDownloader/actions/runs/49317226905) 使用引擎提交 `a89944c`。81 项测试和 48 个子测试通过，9 条 Windows 事件循环相关警告。唯一产物 ID 为 `16766733368`。此包供验证自动化，未获人工交付验收。未为验证触发器单独创建 PR。
+
+#### 手动发布
+
+打开[定制引擎 · 校验与手动发布](https://github.com/loner913/TikTokDownloader/actions/workflows/Custom_engine_release.yml)，点击 Run workflow，入口分支始终选 `master`。原有四平台入口及网页直接新建 Release 不用于本流程。
+
+1. 先选 `verify`，`confirm` 留空。核对摘要里的版本、源提交、运行 ID、产物 ID、字节数和 SHA-256。该模式只有读取权限，`publish` 应显示跳过。
+2. 仅在用户确认已验收且同意公开发布后，再选 `publish`，在 `confirm` 原样输入版本标签。正式作业再次校验原包、创建标签、上传原始 ZIP 和 `SHA256SUMS.txt`，核对上传摘要后才公开草稿。工作流不重编、不重压，也不主动指定为 Latest。
+3. 历史 #9 使用预填的 `v5.8-custom-20261210`、`48489969659`、`16374486493` 和原始 SHA、SHA-256，`notes` 留空，使用[已准备的说明](../.github/custom-engine/build-9.md)。[首次远端只读校验](https://github.com/loner913/TikTokDownloader/actions/runs/49317833075) 通过，发布作业跳过。原始 Actions 产物到期时间为 2027-03-10 06:45 UTC，提前删除或到期后该流程会停止。
+4. 后续新版本要替换所有来源字段，在 `notes` 填写公开说明，版本格式如 `v5.8-custom-20261220-r1`。使用新产物的实际引擎 SHA 和验收摘要，不能沿用 #9 的参数。若已有同名标签或草稿，或上传后失败，先查标签、草稿和附件摘要，保留现场，不直接重跑、删标签或手工公开草稿。
+
+#### 恢复范围
+
+同步上游前后同时对照 `.github/workflows/Custom_engine_build.yml`、`.github/workflows/Custom_engine_release.yml` 和 `.github/custom-engine/` 整个目录，后者含发布脚本、离线测试和 #9 说明。维护分支还保留本指南。若有缺失，按第 5 节从已验证提交恢复，避免将整个定制引擎代码合入旧版 `master`。在维护副本更新前，记录并保留此前的已验证提交。
+
+[新构建来源校验](https://github.com/loner913/TikTokDownloader/actions/runs/49317991811)也通过，已区分入口提交和引擎提交，发布作业跳过。两次校验均未创建标签或 Release。正式写入路径仅经过离线模拟。
+
+### 采用时的原始记录
+
+采用本流程时，本地定制分支的 [PR 检查](https://github.com/loner913/TikTokDownloader/blob/86d3b9dbc0828e4d3f8f9866d92a16643d32e34c/.github/workflows/pr-checks.yml) 仅匹配目标分支为 `engine-5.8-stable-base` 的 PR。[原有手动构建](../.github/workflows/Manually_build_executable_programs.yml) 仍会构建四个平台。下述两个定制工作流、维护分支和保护措施均为已选方案，尚未在本次记录中部署。实际使用前核对远端配置，不能把缺少检查结果当作检查通过。
 
 此前仅手动构建、用发布分支复用原有构建入口的提议由本版取代。保留原作者的工作流及历史构建记录，后续流程变更按日期追加适用范围和被取代的约定。
 
