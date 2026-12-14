@@ -6,6 +6,33 @@
 
 ## 约定与部署状态
 
+### 2026-12-14 第 5 阶段发布记录
+
+香港时间 23:17:29，用户手动触发的[发布运行 49319627778](https://github.com/loner913/TikTokDownloader/actions/runs/49319627778)完成公开发布。`verify` 和 `publish` 两个作业均通过。下文“正式写入路径仅经过离线模拟”仅描述第 1～4 阶段当时的状态。
+
+- [正式版本 v5.8-custom-20261210](https://github.com/loner913/TikTokDownloader/releases/tag/v5.8-custom-20261210) 的标签指向[构建 #9 的引擎提交](https://github.com/loner913/TikTokDownloader/commit/243ccfaaa46f3180f13e6cddf136228c3fe9f0bf)。版本日期沿用原包构建日。取回已交付程序时直接下载该 Release 的 Windows X64 ZIP，无需重跑发布入口。
+- GitHub 返回的 ZIP 大小为 25,908,459 字节，ZIP 与 `SHA256SUMS.txt` 的 SHA-256 分别与本地交付原件一致。原包摘要见第 4 节。发布后核查同期 Actions 记录，未发现额外的重建、Docker 推送或镜像清理运行。
+
+### 修复分支与新版引擎如何复用工作流
+
+**当前 5.8 的修复分支可以直接使用。** 以最高画质优化为例，从本仓库的 `engine-5.8-stable-cxfreeze` 新建 `fix/original-quality-performance`。这里的分支名仅作示例，其他修复分支也按同一规则处理。
+
+| 目的 | 选择方式 | 结果 |
+|---|---|---|
+| 自动构建修复版 | 在同一仓库开 PR，源分支选 `fix/original-quality-performance`，目标分支选 `engine-5.8-stable-cxfreeze` | 创建、重开或向该 PR 推送新提交时检查源提交。涉及产品、依赖或打包的改动通过检查后构建 Windows X64。只推分支、未开 PR 不会自动构建 |
+| 单独手动构建 | 在[定制构建入口](https://github.com/loner913/TikTokDownloader/actions/workflows/Custom_engine_build.yml)选 `master`，将 `source` 改为修复分支名或其完整提交 SHA | 无需先合并 PR。保留默认 `source` 会构建 5.8 定制主线，未合入的修复不会包含在内 |
+| 发布验收过的修复版 | 从 `master` 打开手动发布入口，填写新标签、运行 ID、产物 ID、实际引擎 SHA、ZIP 摘要及说明 | 先校验，再按用户确认发布同一原包。不能沿用 #9 的预填参数，也不能把入口提交当成引擎提交 |
+
+自动和手动构建均检查[提交历史](../.github/workflows/Custom_engine_build.yml)。当前要求 `243ccfa` 本身或其后代，以防误打包旧版 `master` 或未经定制的上游源码。分支名可自选，但改名或仅移植相同代码无法满足提交历史要求。
+
+**从上游新正式版独立定制时先做适配。** 例如未来从 5.9 或 6.0 正式标签另起分支，若历史中没有 `243ccfa`，手动构建会被拦截，面向新目标分支的 PR 也不会触发现有定制构建。即使保留了 5.8 提交历史，也要重新核对新版打包兼容性。
+
+后续升级时建议按以下顺序处理。多版本支持尚未部署。
+
+1. 核对上游正式标签及完整 SHA，登记各版本的定制基线和允许的 PR 目标分支。按版本检查来源，保留对误选原版的拦截。
+2. 核对 Python 和依赖锁定文件、离线回归、cx_Freeze 配置、EXE 及同级 `Volume` 布局。验证新分支自动与手动构建，保留 5.8 维护能力。
+3. 复用原包校验和手动发布流程前，核对构建作业名、产物命名、版本标签和来源检查。先用新包跑 `verify`，再按验收和发布流程操作。同步维护分支的工作流、脚本和本指南。
+
 ### 2026-12-14 第 1～4 阶段部署记录
 
 下方最初记录中的“尚未部署”已由本节取代。引擎业务代码及上游工作流保持原样。默认分支和定制分支使用同一套定制工作流。维护副本位于 [maintenance/custom-workflows](https://github.com/loner913/TikTokDownloader/tree/maintenance/custom-workflows)，初次部署的自动化文件对应 [f102b2e](https://github.com/loner913/TikTokDownloader/commit/f102b2e31a9109d9ff24f3d5441b7fccb63831e4)。[master 保护规则](https://github.com/loner913/TikTokDownloader/settings/rules/29487458) 禁止删除和强制推送，没有绕过名单。
