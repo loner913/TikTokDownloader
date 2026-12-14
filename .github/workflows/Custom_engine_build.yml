@@ -1,0 +1,121 @@
+name: 定制引擎 · Windows X64 构建
+on:
+  pull_request:
+    branches: [engine-5.8-stable-cxfreeze]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      source:
+        description: '定制引擎分支或完整提交 SHA（入口选 master）'
+        required: true
+        default: engine-5.8-stable-cxfreeze
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Windows offline regression
+    if: >-
+      github.repository == 'loner913/TikTokDownloader' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      package: ${{ steps.source.outputs.package }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || inputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: source
+        name: Identify exact source and packaging changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: pwsh
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[a-f0-9]{40}$') { throw 'Missing commit' }
+          git merge-base --is-ancestor 243ccfaaa46f3180f13e6cddf136228c3fe9f0bf HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Expected the custom cx_Freeze engine lineage' }
+          $package = 'true'
+          if ($env:PR_HEAD) {
+            if ($sha -ne $env:PR_HEAD) { throw 'Unexpected PR revision' }
+            $files = git diff --name-only --no-renames "$env:BASE...HEAD"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot determine changed files' }
+            if (!($files -match '^(src/|locale/|static/|[^/]+\.py$|\.python-version$|pyproject\.toml$|uv\.lock$|requirements[^/]*\.txt$|\.github/workflows/Custom_engine_build\.yml$)')) {
+              $package = 'false'
+            }
+          }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "package=$package" >> $env:GITHUB_OUTPUT
+          "Tested source: $sha · Packaging requested: $package" >> $env:GITHUB_STEP_SUMMARY
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: false
+      - name: Install locked test dependencies
+        run: |
+          uv python install 3.12
+          uv sync --frozen --no-install-project --python 3.12
+      - name: Check syntax and run offline regression
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: ''
+        run: |
+          uv run --no-sync python -m compileall -q src main.py setup.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          uv run --no-sync python -m pytest -q tests src/testers/test_douyin_params.py src/testers/test_tiktok_params.py
+
+  package:
+    needs: checks
+    if: needs.checks.result == 'success' && needs.checks.outputs.package == 'true'
+    name: Package Windows X64 @ ${{ needs.checks.outputs.sha }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      UV_DEFAULT_INDEX: https://pypi.org/simple
+      SOURCE_SHA: ${{ needs.checks.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.checks.outputs.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          enable-cache: false
+      - name: Build the checked source with cx_Freeze
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or $env:RUNNER_ARCH -ne 'X64') { throw 'Wrong source or runner' }
+          uv python install 3.12
+          uv sync --frozen --no-dev --no-install-project --python 3.12
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          uv pip install cx_Freeze
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          uv run --no-sync python setup.py build_exe --build-exe dist/DouK-Downloader
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $out = 'dist/DouK-Downloader'
+          if (!(Test-Path "$out/DouK-Downloader.exe" -PathType Leaf) -or (Test-Path "$out/Volume")) { throw 'Unexpected distribution layout' }
+          "ARTIFACT=DouK-Downloader_Windows_X64_$(Get-Date -Format yyyyMMdd)" >> $env:GITHUB_ENV
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: dist/DouK-Downloader
+          if-no-files-found: error
+      - name: Record release inputs
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
+          DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          "Source SHA: $env:SOURCE_SHA · Run ID: $env:GITHUB_RUN_ID · Artifact ID: $env:ID · $env:ARTIFACT.zip · SHA-256: $env:DIGEST" >> $env:GITHUB_STEP_SUMMARY
