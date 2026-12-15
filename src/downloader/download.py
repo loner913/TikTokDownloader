@@ -463,26 +463,18 @@ class Downloader:
         tasks: list[tuple],
         name: str,
         id_: str,
-        item: SimpleNamespace,
+        item: dict,
         skipped: set,
         temp_root: Path,
         actual_root: Path,
         suffix: str = "mp4",
         type_: str = _("视频"),
     ) -> None:
-        if not item["downloads"]:
-            self.log.error(
-                _("【{type}】{name} 提取文件下载地址失败，跳过下载").format(
-                    type=type_, name=name
-                )
-            )
-            return
-        if await self.is_skip(
-            id_,
-            p := actual_root.with_name(
-                f"{name}.{suffix}",
-            ),
-        ):
+        resolve = item.get("_resolve_original")
+        url = item["downloads"]
+        p = actual_root.with_name(f"{name}.{suffix}")
+        # A missing candidate can still be rescued by a successful original probe.
+        if (url or resolve) and await self.is_skip(id_, p):
             self.log.info(
                 _("【{type}】{name} 存在下载记录或文件已存在，跳过下载").format(
                     type=type_, name=name
@@ -491,9 +483,18 @@ class Downloader:
             self.log.info(f"文件路径: {p.resolve()}", False)
             skipped.add(id_)
             return
+        if resolve:
+            url = await resolve()
+        if not url:
+            self.log.error(
+                _("【{type}】{name} 提取文件下载地址失败，跳过下载").format(
+                    type=type_, name=name
+                )
+            )
+            return
         tasks.append(
             (
-                item["downloads"],
+                url,
                 temp_root.with_name(f"{name}.{suffix}"),
                 p,
                 f"【{type_}】{name}",

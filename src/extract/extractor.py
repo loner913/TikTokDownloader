@@ -1,4 +1,6 @@
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime
+from functools import partial
 from json import dumps
 from time import localtime, strftime
 from types import SimpleNamespace
@@ -40,6 +42,8 @@ if TYPE_CHECKING:
     from ..storage import BaseTextLogger
 
 __all__ = ["Extractor"]
+
+PendingProbes = list[tuple[dict, Callable[[], Awaitable[str]]]]
 
 
 class Extractor:
@@ -177,6 +181,7 @@ class Extractor:
         earliest: date,
         latest: date,
         same: bool = True,
+        defer_original_quality: bool = False,
     ) -> list[dict]:
         """批量下载作品"""
         container = SimpleNamespace(
@@ -191,10 +196,12 @@ class Extractor:
             earliest=earliest,
             latest=latest,
         )
+        pending = [] if defer_original_quality else None
         await self.__platform_classify_detail(
             data,
             container,
             tiktok,
+            pending=pending,
         )
         container.all_data = self.__clean_extract_data(
             container.all_data,
@@ -204,6 +211,10 @@ class Extractor:
         await self.__record_data(recorder, container.all_data)
         self.__date_filter(container)
         self.__condition_filter(container)
+        # Keep internal callbacks out of exported data and custom filter inputs.
+        if pending:
+            for item, resolve in pending:
+                item["_resolve_original"] = resolve
         self.__summary_detail(container.all_data)
         return container.all_data
 
@@ -226,10 +237,11 @@ class Extractor:
         self,
         container: SimpleNamespace,
         data: SimpleNamespace,
+        pending: PendingProbes | None = None,
     ) -> None:
         """批量提取作品信息"""
         container.cache = container.template.copy()
-        await self.__extract_detail_info(container.cache, data)
+        await self.__extract_detail_info(container.cache, data, pending)
         self.__extract_account_info(container, data)
         self.__extract_music(container.cache, data)
         self.__extract_statistics(container.cache, data)
@@ -312,6 +324,7 @@ class Extractor:
         self,
         item: dict,
         data: SimpleNamespace,
+        pending: PendingProbes | None,
     ) -> None:
         item["id"] = self.safe_extract(data, "aweme_id")
         item["desc"] = (
@@ -323,7 +336,7 @@ class Extractor:
         item["create_timestamp"] = self.safe_extract(data, "create_time")
         item["create_time"] = self.__format_date(item["create_timestamp"])
         self.__extract_text_extra(item, data)
-        await self.__classifying_detail(item, data)
+        await self.__classifying_detail(item, data, pending)
 
     def __extract_detail_info_tiktok(
         self,
@@ -346,6 +359,7 @@ class Extractor:
         self,
         item: dict,
         data: SimpleNamespace,
+        pending: PendingProbes | None,
     ) -> None:
         # 作品分类
         if images := self.safe_extract(data, "images"):
@@ -354,7 +368,7 @@ class Extractor:
             await self.__extract_video_info(
                 item,
                 data,
-                _("视频"),
+                pending,
             )
 
     def __classifying_detail_tiktok(
@@ -483,21 +497,21 @@ class Extractor:
         self,
         item: dict,
         data: SimpleNamespace,
-        type_=_("视频"),
+        pending: PendingProbes | None,
     ) -> None:
-        item["type"] = type_
-        (
-            item["height"],
-            item["width"],
-            item["downloads"],
-        ) = await self.__extract_video_download(
-            data,
-            use_original_quality=True,
-        )
+        item["type"] = _("视频")
+        height, width, url, size = self.__video_candidate(data)
+        item["height"], item["width"], item["downloads"] = height, width, url
+        item["uri"] = uri = self.safe_extract(data, "video.play_addr.uri")
+        if self.download and self.original_quality and uri:
+            if pending is not None:
+                resolve = partial(self.__resolve_original, uri, size, url, item["id"])
+                pending.append((item, resolve))
+            else:
+                item["downloads"] = await self.__resolve_original(uri, size, url)
         item["duration"] = self.time_conversion(
             self.safe_extract(data, "video.duration", 0)
         )
-        item["uri"] = self.safe_extract(data, "video.play_addr.uri")
         self.__extract_cover(item, data, True)
 
     async def __classify_slides_item(
@@ -505,18 +519,13 @@ class Extractor:
         item: SimpleNamespace,
     ) -> str:
         if self.safe_extract(item, "video"):
-            return (
-                await self.__extract_video_download(
-                    item,
-                )
-            )[-1]
+            return self.__video_candidate(item)[2]
         return self.safe_extract(item, f"url_list[{IMAGE_INDEX}]")
 
-    async def __extract_video_download(
+    def __video_candidate(
         self,
         data: SimpleNamespace,
-        use_original_quality: bool = False,
-    ) -> tuple[int, int, str]:
+    ) -> tuple[int, int, str, int]:
         bit_rate: list[SimpleNamespace] = self.safe_extract(
             data,
             "video.bit_rate",
@@ -550,7 +559,7 @@ class Extractor:
                 (
                     bit_rate[-1][-3],
                     bit_rate[-1][-2],
-                    bit_rate[-1][-1][VIDEO_INDEX],
+                    bit_rate[-1][-1][VIDEO_INDEX] if bit_rate[-1][-1] else "",
                 )
                 if bit_rate
                 else (-1, -1, "")
@@ -576,15 +585,19 @@ class Extractor:
                 bit_rate[0],
                 f"play_addr.url_list[{VIDEO_INDEX}]",
             )
-        if use_original_quality and self.download and self.original_quality:
-            uri = self.safe_extract(data, "video.play_addr.uri")
-            if uri:
-                original_url = self.generate_original_quality_url(uri)
-                if result := await self.__request_video_size(original_url):
-                    original_size, original_url = result
-                    if original_size >= bitrate_size:
-                        url = original_url
-        return height, width, url
+        return height, width, url, bitrate_size
+
+    async def __resolve_original(
+        self, uri: str, bitrate_size: int, candidate: str, work_id: str = ""
+    ) -> str:
+        result = await self.__request_video_size(self.generate_original_quality_url(uri))
+        if result and result[1]:
+            original_size, original_url = result
+            if original_size >= bitrate_size:
+                return original_url
+        elif work_id and candidate:
+            self.log.info(f"作品 {work_id} 未取得原画地址，使用接口候选地址继续下载")
+        return candidate
 
     @Retry.retry
     async def __request_video_size(self, url: str) -> tuple[int, str] | None:
@@ -1027,6 +1040,7 @@ class Extractor:
         data: list[dict],
         container: SimpleNamespace,
         tiktok: bool,
+        pending: PendingProbes | None = None,
     ) -> None:
         if tiktok:
             [
@@ -1041,6 +1055,7 @@ class Extractor:
                 await self.__extract_batch(
                     container,
                     self.generate_data_object(item),
+                    pending,
                 )
                 for item in data
             ]
