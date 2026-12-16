@@ -921,6 +921,13 @@ class TikTok:
                 recorder,
                 type_="batch",
                 tiktok=tiktok,
+                # API callers and data exports need the final URL during extraction.
+                defer_original_quality=(
+                    mode == "post"
+                    and not tiktok
+                    and not api
+                    and not self.parameter.storage_format
+                ),
                 name=name,
                 mark=mark,
                 earliest=earliest or date(2016, 9, 20),
