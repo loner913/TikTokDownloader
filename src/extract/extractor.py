@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 __all__ = ["Extractor"]
 
-PendingProbes = list[tuple[dict, Callable[[], Awaitable[str]]]]
+PendingProbes = list[tuple[dict, tuple[str, ...], Callable[..., Awaitable[str]] | None]]
 
 
 class Extractor:
@@ -213,8 +213,10 @@ class Extractor:
         self.__condition_filter(container)
         # Keep internal callbacks out of exported data and custom filter inputs.
         if pending:
-            for item, resolve in pending:
-                item["_resolve_original"] = resolve
+            for item, urls, resolve in pending:
+                item["_video_urls"] = urls
+                if resolve:
+                    item["_resolve_original"] = resolve
         self.__summary_detail(container.all_data)
         return container.all_data
 
@@ -500,15 +502,18 @@ class Extractor:
         pending: PendingProbes | None,
     ) -> None:
         item["type"] = _("视频")
-        height, width, url, size = self.__video_candidate(data)
+        height, width, urls, size = self.__video_candidate(data)
+        url = urls[0] if urls else ""
         item["height"], item["width"], item["downloads"] = height, width, url
         item["uri"] = uri = self.safe_extract(data, "video.play_addr.uri")
+        resolve = None
         if self.download and self.original_quality and uri:
             if pending is not None:
                 resolve = partial(self.__resolve_original, uri, size, url, item["id"])
-                pending.append((item, resolve))
             else:
                 item["downloads"] = await self.__resolve_original(uri, size, url)
+        if pending is not None and self.download:
+            pending.append((item, urls, resolve))
         item["duration"] = self.time_conversion(
             self.safe_extract(data, "video.duration", 0)
         )
@@ -519,88 +524,90 @@ class Extractor:
         item: SimpleNamespace,
     ) -> str:
         if self.safe_extract(item, "video"):
-            return self.__video_candidate(item)[2]
+            urls = self.__video_candidate(item)[2]
+            return urls[0] if urls else ""
         return self.safe_extract(item, f"url_list[{IMAGE_INDEX}]")
 
     def __video_candidate(
         self,
         data: SimpleNamespace,
-    ) -> tuple[int, int, str, int]:
-        bit_rate: list[SimpleNamespace] = self.safe_extract(
-            data,
-            "video.bit_rate",
-            [],
-        )
-        bitrate_size = 0
-        try:
-            bit_rate: list[tuple[int, int, int, int, int, list[str]]] = [
-                (
-                    i.FPS,
-                    i.bit_rate,
-                    i.play_addr.data_size,
-                    i.play_addr.height,
-                    i.play_addr.width,
-                    i.play_addr.url_list,
+    ) -> tuple[int, int, tuple[str, ...], int | None]:
+        rates = self.safe_extract(data, "video.bit_rate", [])
+        if not isinstance(rates, list):
+            rates = []
+        best = (-1, -1, (), None)
+        best_rank = None
+        incomplete = 0
+        for rate in rates:
+            addr = getattr(rate, "play_addr", None)
+            raw = getattr(addr, "url_list", None)
+            if not isinstance(raw, list) or not raw:
+                incomplete += 1
+                continue
+            # Respect the configured index, then try distinct mirrors of this stream.
+            preferred = raw[VIDEO_INDEX] if -len(raw) <= VIDEO_INDEX < len(raw) else None
+            urls = tuple(
+                dict.fromkeys(
+                    s.strip() for s in (preferred, *raw) if isinstance(s, str) and s.strip()
                 )
-                for i in bit_rate
-            ]
-            bit_rate.sort(
-                key=lambda x: (
-                    max(
-                        x[3],
-                        x[4],
-                    ),
-                    x[0],
-                    x[1],
-                    x[2],
-                ),
             )
-            height, width, url = (
-                (
-                    bit_rate[-1][-3],
-                    bit_rate[-1][-2],
-                    bit_rate[-1][-1][VIDEO_INDEX] if bit_rate[-1][-1] else "",
-                )
-                if bit_rate
-                else (-1, -1, "")
-            )
-            if bit_rate:
-                bitrate_size = bit_rate[-1][2]
-        except AttributeError:
-            self.log.error(
-                f"视频下载地址解析失败: {data}",
+            if not urls:
+                incomplete += 1
+                continue
+            h = self.__positive_int(getattr(addr, "height", None))
+            w = self.__positive_int(getattr(addr, "width", None))
+            fps = self.__positive_int(getattr(rate, "FPS", None))
+            bitrate = self.__positive_int(getattr(rate, "bit_rate", None))
+            size = self.__positive_int(getattr(addr, "data_size", None))
+            if None in (h, w, fps, bitrate, size):
+                incomplete += 1
+            # Match the old stable sort (last tie wins). Unknown size is only
+            # a ranking sentinel and never used as a measured byte count.
+            rank = (max(h or -1, w or -1), fps or -1, bitrate or -1, size or -1)
+            if best_rank is None or rank >= best_rank:
+                best_rank = rank
+                best = h or -1, w or -1, urls, size
+        if incomplete:
+            # Never dump the whole post, signed URLs or author details.
+            work = str(getattr(data, "aweme_id", ""))[:32]
+            work = work if work.isdecimal() else "未知"
+            self.log.info(
+                f"作品 {work} 视频候选字段不完整 {incomplete}/{len(rates)} 组，"
+                f"首选档可用地址 {len(best[2])} 个",
                 False,
             )
-            height = self.safe_extract(
-                bit_rate[0],
-                "play_addr.height",
-                -1,
-            )
-            width = self.safe_extract(
-                bit_rate[0],
-                "play_addr.width",
-                -1,
-            )
-            url = self.safe_extract(
-                bit_rate[0],
-                f"play_addr.url_list[{VIDEO_INDEX}]",
-            )
-        return height, width, url, bitrate_size
+        return best
+
+    @staticmethod
+    def __positive_int(value) -> int | None:
+        return value if type(value) is int and value > 0 else None
 
     async def __resolve_original(
-        self, uri: str, bitrate_size: int, candidate: str, work_id: str = ""
+        self,
+        uri: str,
+        bitrate_size: int | None,
+        candidate: str,
+        work_id: str = "",
+        *,
+        refresh: bool = False,
     ) -> str:
-        result = await self.__request_video_size(self.generate_original_quality_url(uri))
+        probe = self.__probe_once if refresh else self.__request_video_size
+        result = await probe(self.generate_original_quality_url(uri))
         if result and result[1]:
             original_size, original_url = result
-            if original_size >= bitrate_size:
+            if original_size > 0 and (
+                not candidate or (bitrate_size is not None and original_size >= bitrate_size)
+            ):
                 return original_url
-        elif work_id and candidate:
+        elif work_id and candidate and not refresh:
             self.log.info(f"作品 {work_id} 未取得原画地址，使用接口候选地址继续下载")
-        return candidate
+        return "" if refresh else candidate
 
     @Retry.retry
     async def __request_video_size(self, url: str) -> tuple[int, str] | None:
+        return await self.__probe_once(url)
+
+    async def __probe_once(self, url: str) -> tuple[int, str] | None:
         content_range = None
         try:
             response = await self.client.get(

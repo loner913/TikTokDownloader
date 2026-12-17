@@ -1,7 +1,10 @@
 from asyncio import Semaphore, gather
+from contextlib import nullcontext
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from shutil import move
+from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Callable, Union
@@ -31,6 +34,12 @@ from ..tools import (
     Retry,
     beautify_string,
     format_size,
+)
+from ..tools.video_recovery import (
+    InvalidVideoResponse,
+    VideoRecovery,
+    check_video_prefix,
+    whole_video_content,
 )
 from ..translation import _
 
@@ -374,7 +383,8 @@ class Downloader:
         with progress:
             tasks = [
                 self.request_file(
-                    *task,
+                    *task[:6],
+                    recovery=task[6] if len(task) > 6 else None,
                     count=count,
                     **kwargs,
                     progress=progress,
@@ -474,7 +484,7 @@ class Downloader:
         url = item["downloads"]
         p = actual_root.with_name(f"{name}.{suffix}")
         # A missing candidate can still be rescued by a successful original probe.
-        if (url or resolve) and await self.is_skip(id_, p):
+        if (url or resolve or "_video_urls" in item) and await self.is_skip(id_, p):
             self.log.info(
                 _("【{type}】{name} 存在下载记录或文件已存在，跳过下载").format(
                     type=type_, name=name
@@ -483,25 +493,35 @@ class Downloader:
             self.log.info(f"文件路径: {p.resolve()}", False)
             skipped.add(id_)
             return
+        candidate = url
         if resolve:
             url = await resolve()
         if not url:
+            if "_video_urls" in item:
+                self.log.error(f"视频下载地址解析失败: 作品 {id_} 无可用地址")
+                return
             self.log.error(
                 _("【{type}】{name} 提取文件下载地址失败，跳过下载").format(
                     type=type_, name=name
                 )
             )
             return
-        tasks.append(
-            (
-                url,
-                temp_root.with_name(f"{name}.{suffix}"),
-                p,
-                f"【{type_}】{name}",
-                id_,
-                suffix,
-            )
+        task = (
+            url,
+            temp_root.with_name(f"{name}.{suffix}"),
+            p,
+            f"【{type_}】{name}",
+            id_,
+            suffix,
         )
+        if "_video_urls" in item:
+            urls = item["_video_urls"]
+            refresh = (
+                partial(resolve, refresh=True) if resolve and url != candidate else None
+            )
+            # Even a single-URL post must never append to a previous rendition.
+            task += (VideoRecovery(url, urls, refresh),)
+        tasks.append(task)
 
     def download_music(
         self,
@@ -611,6 +631,7 @@ class Downloader:
         tiktok=False,
         unknown_size=False,
         semaphore: Semaphore = None,
+        recovery: VideoRecovery | None = None,
     ) -> bool | None:
         async with semaphore or self.semaphore:
             client = self.client_tiktok if tiktok else self.client
@@ -618,17 +639,21 @@ class Downloader:
                 headers,
                 tiktok,
             )
-            self.__record_request_messages(
-                show,
-                url,
-                headers,
-            )
+            response = None
             try:
-                # length, suffix = await self.__head_file(client, url, headers, suffix, )
-                position = self.__update_headers_range(
-                    headers,
-                    temp,
-                )
+                if recovery:
+                    url, reason = await recovery.next_source(self.max_retry)
+                    recovery.current = url
+                    if reason:
+                        self.log.info(f"作品 {id_} 下载未完成，尝试{reason}")
+                    headers = {
+                        k: v
+                        for k, v in headers.items()
+                        if k.lower() not in {"range", "if-range", "accept-encoding"}
+                    }
+                    headers["Accept-Encoding"] = "identity"
+                self.__record_request_messages(show, url, headers)
+                position = 0 if recovery else self.__update_headers_range(headers, temp)
                 response = await client.request(
                     "GET",
                     url,
@@ -636,13 +661,17 @@ class Downloader:
                     stream=True,
                 )
                 if response.status_code == 416:
+                    if recovery:
+                        # There is no resume point to discard. Never delete a legacy cache.
+                        raise InvalidVideoResponse("HTTP 416")
                     raise CacheError(_("文件缓存异常，尝试重新下载"))
                 response.raise_for_status()
-                length, suffix = self._extract_content(
-                    response.headers,
-                    suffix,
-                )
-                length += position
+                if recovery:
+                    length, mime = whole_video_content(response.status_code, response.headers)
+                    suffix = self.CONTENT_TYPE_MAP.get(mime, suffix)
+                else:
+                    length, suffix = self._extract_content(response.headers, suffix)
+                    length += position
                 self._record_response(
                     response,
                     show,
@@ -654,26 +683,47 @@ class Downloader:
                     show,
                 ):
                     case 1:
-                        return await self.download_file(
-                            temp,
-                            actual.with_suffix(
-                                f".{suffix}",
-                            ),
-                            show,
-                            id_,
-                            response,
-                            length,
-                            position,
-                            count,
-                            progress,
+                        # Only this attempt owns the scratch directory. A process
+                        # crash may leave it behind, but no later task reopens it.
+                        scratch = (
+                            TemporaryDirectory(
+                                prefix="video-", dir=temp.parent, ignore_cleanup_errors=True
+                            )
+                            if recovery
+                            else nullcontext()
                         )
+                        with scratch as folder:
+                            completed = await self.download_file(
+                                Path(folder) / "video.part" if recovery else temp,
+                                actual.with_suffix(f".{suffix}"),
+                                show,
+                                id_,
+                                response,
+                                length,
+                                position,
+                                count,
+                                progress,
+                                whole_video=recovery is not None,
+                            )
+                        if not completed and recovery:
+                            recovery.failed()
+                        return completed
                     case 0:
                         return True
                     case -1:
+                        if recovery:
+                            recovery.failed()
                         return False
                     case _:
                         raise DownloaderError
+            except InvalidVideoResponse as e:
+                if recovery:
+                    recovery.failed()
+                self.log.warning(f"作品 {id_} 视频响应校验失败，{e}")
+                return False
             except HTTPError as e:
+                if recovery:
+                    recovery.failed()
                 self.log.warning(
                     _("响应码异常: {error_repr}").format(error_repr=repr(e))
                 )
@@ -684,13 +734,21 @@ class Downloader:
                 )
                 return False
             except RequestException as e:
+                if recovery:
+                    recovery.failed()
                 self.log.warning(_("网络异常: {error_repr}").format(error_repr=repr(e)))
                 return False
             except CacheError as e:
-                self.delete(temp)
+                if recovery:
+                    recovery.failed()
+                else:
+                    self.delete(temp)
                 self.log.error(str(e))
                 return False
             except Exception as e:
+                if recovery:
+                    self.log.error(f"作品 {id_} 视频下载异常，{type(e).__name__}")
+                    return False
                 self.log.error(
                     _(
                         "下载文件时发生预期之外的错误，请向作者反馈，错误信息: {error}"
@@ -699,6 +757,12 @@ class Downloader:
                 self.log.error(f"URL: {url}", False)
                 self.log.error(f"Headers: {headers}", False)
                 return False
+            finally:
+                if recovery and response is not None:
+                    # Stop curl_cffi's producer on a rejected or oversized stream.
+                    if response.quit_now is not None:
+                        response.quit_now.set()
+                    await response.aclose()
 
     async def download_file(
         self,
@@ -711,6 +775,8 @@ class Downloader:
         position: int,
         count: SimpleNamespace,
         progress: Progress,
+        *,
+        whole_video: bool = False,
     ) -> bool:
         task_id = progress.add_task(
             beautify_string(show, self.truncate),
@@ -719,24 +785,37 @@ class Downloader:
         )
         try:
             buffer = bytearray()
-            async with open(cache, "ab") as f:
+            received = 0
+            checked = not whole_video
+            async with open(cache, "xb" if whole_video else "ab") as f:
                 async for chunk in response.aiter_content(self.chunk):
                     buffer.extend(chunk)
-                    if len(buffer) >= self.WRITE_BUFFER_SIZE:
+                    if whole_video:
+                        received += len(chunk)
+                        if received > content:
+                            raise InvalidVideoResponse("视频长度超出预期")
+                        if not checked and len(buffer) >= min(512, content):
+                            check_video_prefix(bytes(buffer[:512]))
+                            checked = True
+                    if checked and len(buffer) >= self.WRITE_BUFFER_SIZE:
                         await f.write(bytes(buffer))
                         buffer.clear()
                     progress.update(task_id, advance=len(chunk))
+                if whole_video and received != content:
+                    raise InvalidVideoResponse("视频传输长度不足")
                 if buffer:
                     await f.write(bytes(buffer))
-                progress.remove_task(task_id)
+            if whole_video and cache.stat().st_size != content:
+                raise InvalidVideoResponse("视频写入长度不符")
         except RequestException as e:
-            progress.remove_task(task_id)
             self.log.warning(
                 _("{show} 下载中断，错误信息：{error}").format(show=show, error=e)
             )
-            # self.delete_file(cache)
-            await self.recorder.delete_id(id_)
+            if not whole_video:
+                await self.recorder.delete_id(id_)
             return False
+        finally:
+            progress.remove_task(task_id)
         self.save_file(cache, actual)
         self.log.info(_("{show} 文件下载成功").format(show=show))
         self.log.info(f"文件路径 {actual.resolve()}", False)
