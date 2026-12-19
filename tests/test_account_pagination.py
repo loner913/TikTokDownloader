@@ -1,10 +1,11 @@
 """Offline checks for Douyin post pagination and its manager-facing warnings."""
 
 import unittest
+from json import JSONDecodeError
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from curl_cffi.requests.exceptions import HTTPError, Timeout
+from curl_cffi.requests.exceptions import HTTPError, RequestException, Timeout
 
 from src.application.main_terminal import TikTok
 from src.interface.account import Account
@@ -82,14 +83,38 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
                 account.log.error.assert_not_called()
                 self.assertEqual(len(account.client.calls), 1)
 
-    async def test_null_tail_preserves_posts_without_private_warning(self):
+    async def test_first_empty_page_with_optional_metadata(self):
+        for fields in (
+            {},
+            {"status_code": 0},
+            {"has_more": 0},
+            {"status_code": "0", "has_more": False},
+            {"status_code": 0, "has_more": "0"},
+            {"status_code": "0", "has_more": "0"},
+        ):
+            for empty in (None, []):
+                with self.subTest(fields=fields, empty=empty):
+                    account = self.account({"aweme_list": empty, **fields})
+                    items, _, _ = await account.run(error_text="original warning")
+                    self.assertEqual(items, [])
+                    account.log.warning.assert_called_once_with("original warning")
+                    account.log.error.assert_not_called()
+                    self.assertEqual(len(account.client.calls), 1)
+
+    async def test_empty_tail_preserves_posts_without_private_warning(self):
         first = page(2, more=True)
-        account = self.account(first, {**page(0), "aweme_list": None})
-        items, _, _ = await account.run()
-        self.assertEqual(items, first["aweme_list"])
-        self.assertEqual(len(account.client.calls), 2)
-        account.log.warning.assert_not_called()
-        account.log.error.assert_not_called()
+        for tail in (
+            {**page(0), "aweme_list": None},
+            {"aweme_list": None},
+            {"aweme_list": []},
+        ):
+            with self.subTest(tail=tail):
+                account = self.account(first, tail)
+                items, _, _ = await account.run()
+                self.assertEqual(items, first["aweme_list"])
+                self.assertEqual(len(account.client.calls), 2)
+                account.log.warning.assert_not_called()
+                account.log.error.assert_not_called()
 
     async def test_explicit_later_cursor_does_not_imply_private(self):
         for empty in ([], None):
@@ -113,8 +138,10 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
             {**page(0), "aweme_list": 0},
             {**page(0), "aweme_list": ""},
             {**page(0), "aweme_list": {}},
-            {"aweme_list": []},
-            {"aweme_list": [], "status_code": 0},
+            {"aweme_list": [], "status_code": "8"},
+            {"aweme_list": [], "has_more": "1"},
+            {"aweme_list": [], "need_login": True},
+            {"aweme_list": [], "challenge": True},
             page(0, more=True),
         ):
             with self.subTest(response=response):
@@ -125,16 +152,17 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
                 account.log.error.assert_called_once()
                 self.assertEqual(len(account.client.calls), 1)
 
-    async def test_null_requires_success_and_an_unblocked_final_page(self):
+    async def test_null_with_errors_or_more_pages_is_not_private(self):
         for fields in (
-            {},
-            {"status_code": 0},
-            {"has_more": 0},
+            {"status_code": 8},
+            {"has_more": 1},
+            {"login_required": True},
+            {"captcha": True},
+            {"verify_center_decision_conf": {"required": 1}},
             {"status_code": False, "has_more": 0},
             {"status_code": 8, "has_more": 0},
             {"status_code": 0, "has_more": 1},
             {"status_code": 0, "has_more": None},
-            {"status_code": 0, "has_more": "0"},
             {"status_code": 0, "has_more": 0, "login_required": True},
             {"status_code": 0, "has_more": 0, "captcha": True},
             {"status_code": 0, "has_more": 0, "verify_data": {"required": 1}},
@@ -154,6 +182,12 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cookie", account.log.warning.call_args.args[0].lower())
         self.assertNotIn("private", str(account.log.warning.call_args_list))
 
+    async def test_missing_list_and_status_preserves_parse_error(self):
+        account = self.account({"has_more": 0})
+        await account.run(error_text="private")
+        account.log.error.assert_called_once()
+        account.log.warning.assert_not_called()
+
     async def test_later_error_preserves_earlier_items_and_reports_failure(self):
         account = self.account(page(2, more=True), {**page(0), "status_code": 8})
         items, _, _ = await account.run()
@@ -172,8 +206,36 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
                 await account.run(error_text="private")
                 self.retry_wait.assert_awaited_once()
                 self.assertEqual(len(account.client.calls), 2)
-                account.log.error.assert_called_once()  # timeout only
+                self.assertEqual(account.log.error.call_count, 2)
                 self.assertNotIn("private", str(account.log.warning.call_args_list))
+
+    async def test_retry_then_sparse_empty_does_not_imply_private(self):
+        for failure in (
+            Timeout("offline"),
+            HTTPError("offline"),
+            RequestException("disconnected"),
+            JSONDecodeError("invalid", "", 0),
+            {},
+            None,
+        ):
+            for empty in (None, []):
+                with self.subTest(failure=failure, empty=empty):
+                    account = self.account(failure, {"aweme_list": empty})
+                    await account.run(error_text="private")
+                    self.assertEqual(len(account.client.calls), 2)
+                    account.log.error.assert_called_with(
+                        "重试后作品列表为空，账号状态待核对"
+                    )
+                    self.assertNotIn("private", str(account.log.warning.call_args_list))
+
+    async def test_later_network_failure_preserves_posts(self):
+        first = page(2, more=True)
+        account = self.account(first, Timeout("offline"), HTTPError("offline"))
+        items, _, _ = await account.run(error_text="private")
+        self.assertEqual(items, first["aweme_list"])
+        self.assertEqual(len(account.client.calls), 3)
+        self.assertEqual(account.log.error.call_count, 2)
+        self.assertNotIn("private", str(account.log.warning.call_args_list))
 
     async def test_proxy_retry_then_empty_does_not_imply_private(self):
         account = self.account()

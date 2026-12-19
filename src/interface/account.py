@@ -282,8 +282,9 @@ class Account(API):
             self.finished = True
 
     def _check_empty_post_page(self, data: dict, has_more: str, error_text: str) -> None:
-        status = data.get("status_code")
-        more = data.get(has_more)
+        # Empty post pages can omit either field or encode zero as a string.
+        status = data.get("status_code", 0)
+        more = data.get(has_more, 0)
         blocked = any(
             data.get(key)
             for key in (
@@ -291,20 +292,15 @@ class Account(API):
                 "need_login", "verify_center_decision_conf", "challenge",
             )
         )
-        if (
-            type(status) is not int
-            or status != 0
-            or type(more) not in (int, bool)
-            or more
-            or blocked
-        ):
+        if str(status) != "0" or more not in (0, "0") or blocked:
             self.log.error(_("账号发布作品响应异常，已停止获取"))
             return
         # A trailing empty page ends pagination without changing earlier results.
         if self.response or self.cursor:
             return
         if self._request_attempts > 1:
-            self.log.warning(_("重试后作品列表为空，账号状态待核对"))
+            # An empty response can trigger a retry without a transport error.
+            self.log.error(_("重试后作品列表为空，账号状态待核对"))
             return
         self.log.warning(error_text)
 
