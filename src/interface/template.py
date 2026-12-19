@@ -84,6 +84,7 @@ class API:
         self.api = ""
         self.proxy = proxy
         self.max_retry = params.max_retry
+        self._request_attempts = 0
         self.timeout = params.timeout
         self.cookie = cookie
         self.client: AsyncSession = params.client
@@ -273,6 +274,7 @@ class API:
         finished=False,
         **kwargs,
     ):
+        self._request_attempts = 0
         params = self.deal_url_params(
             url,
             params,
@@ -327,7 +329,7 @@ class API:
         finished=False,
         **kwargs,
     ):
-        self.__record_request_messages(
+        self.__begin_request_attempt(
             url,
             params,
             None,
@@ -351,7 +353,7 @@ class API:
         finished=False,
         **kwargs,
     ):
-        self.__record_request_messages(
+        self.__begin_request_attempt(
             url,
             params,
             None,
@@ -375,7 +377,7 @@ class API:
     async def request_data_post(
         self, url: str, params: str, data: dict, headers: dict, finished=False, **kwargs
     ):
-        self.__record_request_messages(
+        self.__begin_request_attempt(
             url,
             params,
             data,
@@ -395,7 +397,7 @@ class API:
     async def request_data_post_proxy(
         self, url: str, params: str, data: dict, headers: dict, finished=False, **kwargs
     ):
-        self.__record_request_messages(
+        self.__begin_request_attempt(
             url,
             params,
             data,
@@ -428,7 +430,7 @@ class API:
         #     return
         return response.json()
 
-    def __record_request_messages(
+    def __begin_request_attempt(
         self,
         url: str,
         params: str | None,
@@ -436,6 +438,8 @@ class API:
         headers: dict,
         **kwargs,
     ):
+        # Both direct and proxy transports reach this point once per attempt.
+        self._request_attempts += 1
         self.log.info(f"URL: {url}", False)
         self.log.info(f"Params: {params}", False)
         self.log.info(f"Data: {data}", False)

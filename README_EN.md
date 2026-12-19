@@ -41,13 +41,25 @@ This build lets DouK Manager v0.1.7 use the portable Windows package from upstre
 
 **Use [build commit `243ccfa`](https://github.com/loner913/TikTokDownloader/commit/243ccfaaa46f3180f13e6cddf136228c3fe9f0bf) and the ZIP checksum above.** The branch can advance, and GitHub's source archives do not include this Windows build. Keep the current `Volume` when rolling back the engine through Manager. Restoring an older database would discard newer download records. Migration from the legacy `main.exe` layout is a separate operation.
 
+### Retrying failed video transfers
+
+This branch builds on the [original quality performance release](https://github.com/loner913/TikTokDownloader/releases/tag/v5.8-custom-20261215).
+
+**Option 1 restarts failed videos from byte zero.** This applies only to batch video downloads of Douyin account posts without data export or API mode. It applies with original quality on or off, even for a single available URL. Every transfer uses a private temporary directory under `Volume/Cache`. Retries, mirror changes, quality changes and later runs start fresh. Normal cleanup removes only the current attempt's temporary files. Existing partial files and leftovers from a crash are never appended to a new transfer. No resume metadata is added.
+
+This prevents mixing bytes from different renditions. A large interrupted download may cost extra time and bandwidth. Duplicate checks still apply before downloading. Existing resume behavior remains in effect for single posts, other batch modes, exports, TikTok, galleries, live photos, music and covers.
+
+By default each video gets at most six file requests including the first attempt. The engine normally retries the same URL once. If the original stream still fails and the budget allows, it probes for a fresh original URL at most once, then tries the best available API stream and its mirrors. With original quality disabled, only mirrors of the selected stream are eligible. HTTP 416 counts against the same limit. The engine checks the response type, initial bytes, range and length to reject obvious error pages and incomplete files. It records success only after validation and saving.
+
+A fallback may have lower quality. The usual duplicate checks still apply after a successful download. Douyin video parsing checks each stream separately and keeps usable URLs when some fields are missing. The diagnostic gives the post ID and candidate counts so that a full post payload cannot interrupt progress parsing.
+
 ### Original quality on repeat scans
 
 On December 13, 2026, we ran the same 100 accounts three times with original quality on, off, then on again. In the last two runs, 49 accounts had the same 316 skipped items with no transfers or retries. For those accounts, extraction through filtering took about 1 second in total with original quality off and about 225 seconds with it back on. Timestamps have one-second precision. These figures describe this sample only.
 
 Build #9 can request an original video URL before date filtering and duplicate checks. See [upstream issue #791](https://github.com/JoeanAmier/TikTokDownloader/issues/791) and [the maintainer's reply in #795](https://github.com/JoeanAmier/TikTokDownloader/discussions/795).
 
-For batch downloads of Douyin account posts with original quality enabled and data export disabled, this branch probes the original URL only after date and custom filters pass and neither a download record nor a destination file exists. Custom filters see the API candidate URL. The engine keeps the file-size comparison, retries, batch pauses and transfer rules. It logs when it falls back to an available candidate after a failed probe.
+For batch downloads of Douyin account posts with original quality enabled and data export disabled, this branch probes the original URL only after date and custom filters pass and neither a download record nor a destination file exists. Custom filters see the API candidate URL. The engine compares file sizes when the candidate size is known and keeps a usable candidate when its size is unknown. It logs when it falls back to an available candidate after a failed probe. Transfer retry limits and batch pauses stay unchanged.
 
 With `storage_format` set to CSV, XLSX or SQL, probes still run during extraction to preserve the exported URL. Single posts, API requests, other batch modes and TikTok keep their existing behavior. [Release #9](https://github.com/loner913/TikTokDownloader/releases/tag/v5.8-custom-20261210) predates this change.
 
@@ -101,7 +113,7 @@ Three video transfers failed on the first run and succeeded on the second. The c
 <li>✅ Custom rules for filtering works</li>
 <li>✅ Archive and save works files by folder</li>
 <li>✅ Customize file size limit</li>
-<li>✅ Support resume downloading of files from breakpoints</li>
+<li>✅ Support resuming file downloads except for the batch videos covered by Option 1 above</li>
 <li>✅ Monitor clipboard links to download works</li>
 </ul>
 </details>

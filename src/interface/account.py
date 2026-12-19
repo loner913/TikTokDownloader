@@ -250,10 +250,24 @@ class Account(API):
         *args,
         **kwargs,
     ):
+        is_post = self.api == Account.post_api and data_key == "aweme_list"
+        if is_post and not isinstance(data_dict, dict):
+            self.finished = True
+            self.log.error(_("账号发布作品响应异常，已停止获取"))
+            return
         try:
-            if not (d := data_dict[data_key]):
-                self.log.warning(error_text)
+            d = data_dict[data_key]
+            # An explicit JSON null can denote an empty page. A missing key
+            # still follows the login/parse diagnostic below.
+            if is_post and d is not None and not isinstance(d, list):
                 self.finished = True
+                self.log.error(_("账号发布作品列表异常，已停止获取"))
+            elif not d:
+                self.finished = True
+                if is_post:
+                    self._check_empty_post_page(data_dict, has_more, error_text)
+                else:
+                    self.log.warning(error_text)
             else:
                 self.cursor = data_dict[cursor]
                 self.append_response(d)
@@ -266,6 +280,29 @@ class Account(API):
                     _("数据解析失败，请告知作者处理: {data}").format(data=data_dict)
                 )
             self.finished = True
+
+    def _check_empty_post_page(self, data: dict, has_more: str, error_text: str) -> None:
+        # Empty post pages can omit either field or encode zero as a string.
+        status = data.get("status_code", 0)
+        more = data.get(has_more, 0)
+        blocked = any(
+            data.get(key)
+            for key in (
+                "verify", "verify_data", "captcha", "login_required",
+                "need_login", "verify_center_decision_conf", "challenge",
+            )
+        )
+        if str(status) != "0" or more not in (0, "0") or blocked:
+            self.log.error(_("账号发布作品响应异常，已停止获取"))
+            return
+        # A trailing empty page ends pagination without changing earlier results.
+        if self.response or self.cursor:
+            return
+        if self._request_attempts > 1:
+            # An empty response can trigger a retry without a transport error.
+            self.log.error(_("重试后作品列表为空，账号状态待核对"))
+            return
+        self.log.warning(error_text)
 
 
 async def test():
