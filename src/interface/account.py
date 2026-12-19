@@ -257,7 +257,9 @@ class Account(API):
             return
         try:
             d = data_dict[data_key]
-            if is_post and not isinstance(d, list):
+            # An explicit JSON null can denote an empty page. A missing key
+            # still follows the login/parse diagnostic below.
+            if is_post and d is not None and not isinstance(d, list):
                 self.finished = True
                 self.log.error(_("账号发布作品列表异常，已停止获取"))
             elif not d:
@@ -281,6 +283,7 @@ class Account(API):
 
     def _check_empty_post_page(self, data: dict, has_more: str, error_text: str) -> None:
         status = data.get("status_code")
+        more = data.get(has_more)
         blocked = any(
             data.get(key)
             for key in (
@@ -291,7 +294,8 @@ class Account(API):
         if (
             type(status) is not int
             or status != 0
-            or data.get(has_more, 0) != 0
+            or type(more) not in (int, bool)
+            or more
             or blocked
         ):
             self.log.error(_("账号发布作品响应异常，已停止获取"))

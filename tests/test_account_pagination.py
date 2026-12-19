@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from curl_cffi.requests.exceptions import HTTPError, Timeout
 
+from src.application.main_terminal import TikTok
 from src.interface.account import Account
 from src.interface.account_tiktok import AccountTikTok
 from src.tools import FakeProgress
@@ -72,16 +73,33 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
                 account.log.error.assert_not_called()
 
     async def test_first_empty_page_keeps_original_warning(self):
-        account = self.account(page(0))
-        items, _, _ = await account.run(error_text="original warning")
-        self.assertEqual(items, [])
-        account.log.warning.assert_called_once_with("original warning")
-        self.assertEqual(len(account.client.calls), 1)
+        for empty in ([], None):
+            with self.subTest(empty=empty):
+                account = self.account({**page(0), "aweme_list": empty})
+                items, _, _ = await account.run(error_text="original warning")
+                self.assertEqual(items, [])
+                account.log.warning.assert_called_once_with("original warning")
+                account.log.error.assert_not_called()
+                self.assertEqual(len(account.client.calls), 1)
+
+    async def test_null_tail_preserves_posts_without_private_warning(self):
+        first = page(2, more=True)
+        account = self.account(first, {**page(0), "aweme_list": None})
+        items, _, _ = await account.run()
+        self.assertEqual(items, first["aweme_list"])
+        self.assertEqual(len(account.client.calls), 2)
+        account.log.warning.assert_not_called()
+        account.log.error.assert_not_called()
 
     async def test_explicit_later_cursor_does_not_imply_private(self):
-        account = self.account(page(0), cursor=1700000000000)
-        self.assertEqual(await account.run(single_page=True), [])
-        account.log.warning.assert_not_called()
+        for empty in ([], None):
+            with self.subTest(empty=empty):
+                account = self.account(
+                    {**page(0), "aweme_list": empty}, cursor=1700000000000
+                )
+                self.assertEqual(await account.run(single_page=True), [])
+                account.log.warning.assert_not_called()
+                account.log.error.assert_not_called()
 
     async def test_unreliable_empty_responses_are_not_private(self):
         for response in (
@@ -91,13 +109,38 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
             {**page(0), "has_more": None},
             {**page(0), "need_login": True},
             {**page(0), "verify_data": {"required": 1}},
-            {**page(0), "aweme_list": None},
+            {**page(0), "aweme_list": False},
+            {**page(0), "aweme_list": 0},
+            {**page(0), "aweme_list": ""},
             {**page(0), "aweme_list": {}},
             {"aweme_list": []},
+            {"aweme_list": [], "status_code": 0},
             page(0, more=True),
         ):
             with self.subTest(response=response):
                 account = self.account(response)
+                await account.run(error_text="private")
+                self.assertTrue(account.finished)
+                account.log.warning.assert_not_called()
+                account.log.error.assert_called_once()
+                self.assertEqual(len(account.client.calls), 1)
+
+    async def test_null_requires_success_and_an_unblocked_final_page(self):
+        for fields in (
+            {},
+            {"status_code": 0},
+            {"has_more": 0},
+            {"status_code": False, "has_more": 0},
+            {"status_code": 8, "has_more": 0},
+            {"status_code": 0, "has_more": 1},
+            {"status_code": 0, "has_more": None},
+            {"status_code": 0, "has_more": "0"},
+            {"status_code": 0, "has_more": 0, "login_required": True},
+            {"status_code": 0, "has_more": 0, "captcha": True},
+            {"status_code": 0, "has_more": 0, "verify_data": {"required": 1}},
+        ):
+            with self.subTest(fields=fields):
+                account = self.account({"aweme_list": None, **fields})
                 await account.run(error_text="private")
                 self.assertTrue(account.finished)
                 account.log.warning.assert_not_called()
@@ -120,11 +163,17 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
         account.log.warning.assert_not_called()
 
     async def test_timeout_then_empty_does_not_imply_private(self):
-        account = self.account(Timeout("offline"), page(0))
-        await account.run(error_text="private")
-        self.retry_wait.assert_awaited_once()
-        self.assertEqual(len(account.client.calls), 2)
-        self.assertNotIn("private", str(account.log.warning.call_args_list))
+        for empty in ([], None):
+            with self.subTest(empty=empty):
+                self.retry_wait.reset_mock()
+                account = self.account(
+                    Timeout("offline"), {**page(0), "aweme_list": empty}
+                )
+                await account.run(error_text="private")
+                self.retry_wait.assert_awaited_once()
+                self.assertEqual(len(account.client.calls), 2)
+                account.log.error.assert_called_once()  # timeout only
+                self.assertNotIn("private", str(account.log.warning.call_args_list))
 
     async def test_proxy_retry_then_empty_does_not_imply_private(self):
         account = self.account()
@@ -171,3 +220,52 @@ class AccountPaginationTests(unittest.IsolatedAsyncioTestCase):
             account.response.append({"aweme_id": "fixture"})
             account.check_response({key: []}, key, "original warning")
             account.log.warning.assert_called_once_with("original warning")
+
+
+class EmptyPostMarkTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(network_fence())
+
+    async def terminal(self, items, **kwargs):
+        owner = TikTok.__new__(TikTok)
+        owner.logger = Mock()
+        owner._get_account_data = AsyncMock(return_value=(items, "", ""))
+        owner._get_account_data_tiktok = owner._get_account_data
+        owner._batch_process_detail = AsyncMock(return_value=True)
+        result = await owner.deal_account_detail(
+            sec_user_id="fixture", prefetched_info={"uid": "1"}, **kwargs
+        )
+        owner._get_account_data.assert_awaited_once()
+        if items:
+            self.assertTrue(result)
+            owner._batch_process_detail.assert_awaited_once()
+        else:
+            self.assertIsNone(result)
+            owner._batch_process_detail.assert_not_awaited()
+        return owner.logger.info
+
+    async def test_empty_batch_post_logs_configured_mark_only_to_file(self):
+        info = await self.terminal([], index=2, mark="A29示例\r\n")
+        self.assertEqual(info.call_count, 2)
+        info.assert_called_with("标识：A29示例", False)
+
+    async def test_no_fallback_mark_on_success_or_outside_batch_posts(self):
+        for opts in (
+            {"index": 0},
+            {"mark": ""},
+            {"mark": None},
+            {"mark": "  "},
+            {"mark": "A29；备注"},
+            {"mark": "A29;备注"},
+            {"mark": "A29该账号为私密账号"},
+            {"mark": "A29开始处理第 3 个账号"},
+            {"tab": "favorite"},
+            {"tiktok": True},
+            {"api": True},
+            {"source": True},
+        ):
+            with self.subTest(opts=opts):
+                info = await self.terminal([], **({"index": 2, "mark": "A29"} | opts))
+                info.assert_called_once()
+        info = await self.terminal([{"id": "post"}], index=2, mark="A29")
+        info.assert_called_once()
