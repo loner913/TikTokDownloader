@@ -50,7 +50,7 @@ from ..models import (
 )
 from ..module import DetailTikTokExtractor, DetailTikTokUnofficial
 from ..storage import RecordManager
-from ..tools import DownloaderError, choose, safe_pop
+from ..tools import Cleaner, DownloaderError, choose, safe_pop
 from ..translation import _
 
 if TYPE_CHECKING:
@@ -742,6 +742,8 @@ class TikTok:
             **kwargs,
         )
         if not any(account_data):
+            if index and tab == "post" and not (tiktok or api or source):
+                self._log_empty_post_mark(mark)
             return None
         if source:
             return self.extractor.source_date_filter(
@@ -761,6 +763,18 @@ class TikTok:
             mode=tab or "post",
             info=info,
         )
+
+    def _log_empty_post_mark(self, mark: str) -> None:
+        # Empty batches bypass the normal mark emitted during extraction.
+        # Never substitute the queue position for the configured mark.
+        if not isinstance(mark, str):
+            return
+        label = Cleaner.remove_control_characters(mark).strip()
+        # The manager reads delimited marks and status phrases from the same
+        # lines. Leave ambiguous labels unverified instead of forging a status.
+        reserved = (";", "；", "该账号为私密账号", "开始处理第")
+        if label and not any(token in label for token in reserved):
+            self.logger.info(f"标识：{label}", False)
 
     async def _get_account_data(
         self,
